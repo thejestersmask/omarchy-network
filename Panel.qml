@@ -20,13 +20,22 @@ Panel {
   // Centralized close so callers can't forget to drop the passphrase prompt.
   function close() {
     root.controller.hide()
-    cancelPasswordPrompt()
+    if (!root.settingsWindowOpen) cancelPasswordPrompt()
   }
 
   function cancelPasswordPrompt() {
     passwordSsid = ""
     passwordText = ""
     identityText = ""
+  }
+
+  property bool settingsWindowOpen: false
+  property bool settingsWindowLoaded: false
+  readonly property bool panelOrWindowOpen: root.opened || root.settingsWindowOpen
+
+  Commons.Translations {
+    id: pluginStrings
+    directory: Qt.resolvedUrl("i18n")
   }
 
   // Live connection details from `ip` / /sys / iw.
@@ -140,9 +149,11 @@ Panel {
   property bool cursorActive: false
 
   // Keyboard focus zone for the panel. j/k crosses row boundaries:
-  // header actions ⇄ portal ⇄ band ⇄ DNS row ⇄ Wi-Fi networks. h/l move
-  // within header actions, band pills, or DNS providers.
-  property string focusSection: "dns"  // "header" | "portal" | "band" | "dns" | "wifi"
+  // header actions ⇄ portal ⇄ band ⇄ DNS row ⇄ Wi-Fi networks ⇄ Settings footer.
+  // h/l move within header actions, band pills, or DNS providers.
+  property string focusSection: "dns"  // "header" | "portal" | "band" | "dns" | "wifi" | "settings"
+  readonly property bool settingsHasCursor: cursorActive && focusSection === "settings"
+  property point lastFooterPointer: Qt.point(-1, -1)
   property int headerIndex: 0
   readonly property bool canDisconnect: !!connectedWifiNetwork
   readonly property bool headerHasDisconnect: false
@@ -241,12 +252,81 @@ Panel {
     function hide() { root.close() }
     function toggle() { root.toggle() }
     function toggleNetwork() { root.toggleNetwork() }
+    function openWindow() { root.openSettingsWindow() }
+    function closeWindow() { root.closeSettingsWindow() }
+    function toggleWindow() { root.toggleSettingsWindow() }
     // Compat routes for configs that summon the centered cards through the
     // network target; both cards are their own plugins now.
     function showQr() { root.summonWifiQr(true) }
     function speedTest() { root.summonSpeedTest() }
     function openCaptivePortal() { root.openCaptivePortal() }
     function checkConnectivity() { root.checkConnectivity() }
+  }
+
+  Loader {
+    id: settingsWindowLoader
+    active: root.settingsWindowLoaded
+    sourceComponent: WifiWindow {
+      panelRoot: root
+      strings: pluginStrings
+      shown: root.settingsWindowOpen
+      onCloseRequested: root.settingsWindowOpen = false
+    }
+  }
+
+  function setSettingsCursor(position) {
+    if (position && position.x === lastFooterPointer.x && position.y === lastFooterPointer.y) return
+    if (position) lastFooterPointer = position
+    cursorActive = true
+    focusSection = "settings"
+    wifiActionFocused = false
+  }
+
+  function openWindowSibling() {
+    if (!bar || typeof bar.moduleWidgets !== "function") return null
+    var peers = bar.moduleWidgets(moduleName)
+    for (var i = 0; i < peers.length; i++) {
+      if (peers[i] && peers[i] !== root && peers[i].settingsWindowOpen === true) return peers[i]
+    }
+    return null
+  }
+
+  function focusSettingsWindow() {
+    if (settingsWindowLoader.item && typeof settingsWindowLoader.item.present === "function")
+      settingsWindowLoader.item.present()
+  }
+
+  function openSettingsWindow() {
+    var existing = openWindowSibling()
+    if (existing) {
+      root.close()
+      existing.focusSettingsWindow()
+      return
+    }
+
+    // Arm the window before closing the dropdown so scanning and polling
+    // continue seamlessly across the handoff.
+    settingsWindowLoaded = true
+    var alreadyOpen = settingsWindowOpen
+    settingsWindowOpen = true
+    root.close()
+    if (alreadyOpen) Qt.callLater(focusSettingsWindow)
+  }
+
+  function closeSettingsWindow() {
+    settingsWindowOpen = false
+    var existing = openWindowSibling()
+    if (existing) existing.settingsWindowOpen = false
+  }
+
+  function toggleSettingsWindow() {
+    var existing = openWindowSibling()
+    if (existing) {
+      existing.settingsWindowOpen = false
+      return
+    }
+    if (settingsWindowOpen) settingsWindowOpen = false
+    else openSettingsWindow()
   }
 
   function activateHeader() {
@@ -327,7 +407,7 @@ Panel {
   property var scannerDevice: null
 
   function setScannerEnabled(enabled) {
-    var nextDevice = opened ? wifiDevice : null
+    var nextDevice = panelOrWindowOpen ? wifiDevice : null
 
     if (scannerDevice && scannerDevice !== nextDevice)
       scannerDevice.scannerEnabled = false
@@ -342,7 +422,7 @@ Panel {
     if (!bar || typeof bar.moduleWidgets !== "function") return false
     var peers = bar.moduleWidgets(moduleName)
     for (var i = 0; i < peers.length; i++)
-      if (peers[i] && peers[i] !== root && peers[i].opened === true) return true
+      if (peers[i] && peers[i] !== root && peers[i].panelOrWindowOpen === true) return true
     return false
   }
 
@@ -352,8 +432,31 @@ Panel {
     else setScannerEnabled(false)
   }
 
+  function resetLiveTelemetry() {
+    scanRestart.stop()
+    prevSampleTime = 0
+    downloadRate = 0
+    uploadRate = 0
+    pingIface = ""
+    routerPingSamples = []
+    internetPingSamples = []
+    routerPingLatency = -1
+    internetPingLatency = -1
+    internetPingPacketLoss = 0
+  }
+
   Component.onDestruction: {
     if (scannerDevice && !otherPanelOpen()) scannerDevice.scannerEnabled = false
+  }
+
+  onSettingsWindowOpenChanged: {
+    if (settingsWindowOpen) {
+      refresh(!(wifiDevice && wifiDevice.scannerEnabled))
+    } else if (!opened) {
+      cancelPasswordPrompt()
+      resetLiveTelemetry()
+      if (!panel.visible) releaseScanner()
+    }
   }
 
   // KeyboardPanel primes layer-shell focus whenever the panel opens. That's
@@ -361,6 +464,7 @@ Panel {
   onOpenedChanged: {
     if (opened) {
       refresh(!(wifiDevice && wifiDevice.scannerEnabled))
+      lastFooterPointer = Qt.point(-1, -1)
       selectedIndex = wifiNetworks.length > 0 ? 0 : -1
       wifiActionFocused = false
       focusSection = hasCaptivePortal ? "portal" : (wifiNetworks.length > 0 ? "wifi" : "dns")
@@ -368,22 +472,11 @@ Panel {
       dnsIndex = idx >= 0 ? idx : 0
       syncBandIndex()
       cursorActive = hasCaptivePortal
-    } else {
+    } else if (!settingsWindowOpen) {
       // Drop a restart armed by this open: without it a close/reopen inside
       // the 100ms window reuses the running timer and re-enables the scanner
       // almost immediately, undoing the deferral #6605 restored.
-      scanRestart.stop()
-      // Reset throughput tracking so the next open doesn't compute a fake
-      // rate from a sample taken minutes ago.
-      prevSampleTime = 0
-      downloadRate = 0
-      uploadRate = 0
-      pingIface = ""
-      routerPingSamples = []
-      internetPingSamples = []
-      routerPingLatency = -1
-      internetPingLatency = -1
-      internetPingPacketLoss = 0
+      resetLiveTelemetry()
       // Quickshell's WifiDevice.scannerEnabled write is synchronous on D-Bus
       // (~80-100ms), so wait for KeyboardPanel's close fade to finish
       // (panel.onVisibleChanged) before releasing it; release now only if the
@@ -652,6 +745,7 @@ Panel {
   // IPC route forces self-detection instead: details polling stops while the
   // panel is closed, so its cached interface can be stale.
   function summonWifiQr(forceDetect) {
+    settingsWindowOpen = false
     controller.hide()
     cancelPasswordPrompt()
     var payload = {}
@@ -676,7 +770,7 @@ Panel {
     }
     // A closed panel has no nearby-network list to fill, and bare refresh()
     // reaches here from action completion, timeouts and construction.
-    if (opened && wifiDevice) {
+    if (panelOrWindowOpen && wifiDevice) {
       if (scanWifi) {
         scanning = true
         setScannerEnabled(false)
@@ -862,6 +956,7 @@ Panel {
   // implementation is enabled. The payload names the connection when this
   // panel knows it; the plugin looks it up itself otherwise.
   function summonSpeedTest() {
+    settingsWindowOpen = false
     controller.hide()
     cancelPasswordPrompt()
     // Release the periodic scanner immediately rather than waiting for the
@@ -1172,7 +1267,7 @@ Panel {
     interval: 100
     repeat: false
     onTriggered: {
-      if (root.opened && root.wifiDevice) {
+      if (root.panelOrWindowOpen && root.wifiDevice) {
         root.setScannerEnabled(true)
         scanDone.start()
       }
@@ -1208,7 +1303,7 @@ Panel {
     id: bandPoll
     interval: 4000
     repeat: true
-    running: root.opened
+    running: root.panelOrWindowOpen
     onTriggered: {
       if (bandProc.running) return
       bandProc.command = ["omarchy-network-band"]
@@ -1238,13 +1333,13 @@ Panel {
     }
   }
 
-  // Poll details while the panel is open so the IP/route header catches up
-  // as soon as NetworkManager finishes activating a connection.
+  // Poll details while the panel or standalone window is open so the IP/route
+  // header catches up as soon as NetworkManager finishes activating a connection.
   Timer {
     id: detailsPoll
     interval: 1500
     repeat: true
-    running: root.opened
+    running: root.panelOrWindowOpen
     onTriggered: root.startDetailsRead()
   }
 
@@ -1358,7 +1453,7 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    onVisibleChanged: if (!visible && !root.opened) root.releaseScanner()
+    onVisibleChanged: if (!visible && !root.panelOrWindowOpen) root.releaseScanner()
     focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(380))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
@@ -1432,18 +1527,34 @@ Panel {
                 root.focusSection = "header"
                 root.headerIndex = 0
               }
-            } else if (root.wifiNetworks.length > 0) {
+            } else if (root.wifiStationAvailable && root.wifiNetworks.length > 0) {
               root.focusSection = "wifi"
               if (root.selectedIndex < 0) root.selectedIndex = 0
+            } else {
+              root.focusSection = "settings"
             }
-          } else {  // wifi
-            // k from the top row escapes back up to the DNS row rather than
-            // wrapping around to the bottom of the list.
+          } else if (root.focusSection === "wifi") {
+            // k from the top row escapes back up to the DNS row; j past the
+            // bottom row lands on the pinned Settings footer button.
             if (dy < 0 && root.selectedIndex <= 0) {
               root.focusSection = "dns"
               root.wifiActionFocused = false
+            } else if (dy > 0 && root.selectedIndex >= root.wifiNetworks.length - 1) {
+              root.focusSection = "settings"
+              root.wifiActionFocused = false
+            } else {
+              root.selectByDelta(dy)
             }
-            else root.selectByDelta(dy)
+          } else if (root.focusSection === "settings") {
+            if (dy < 0) {
+              if (root.wifiStationAvailable && root.wifiNetworks.length > 0) {
+                root.focusSection = "wifi"
+                root.selectedIndex = root.wifiNetworks.length - 1
+                root.wifiActionFocused = false
+              } else {
+                root.focusSection = "dns"
+              }
+            }
           }
         }
         if (dx !== 0) {
@@ -1459,6 +1570,7 @@ Panel {
           else if (root.focusSection === "portal") root.openCaptivePortal()
           else if (root.focusSection === "band") root.activateBand()
           else if (root.focusSection === "dns") root.activateDns()
+          else if (root.focusSection === "settings") root.openSettingsWindow()
           else root.activateSelected()
         }
       }
@@ -1476,8 +1588,26 @@ Panel {
       anchors.top: parent.top
       spacing: Style.space(12)
 
+      // Sum every visible sibling + its spacing gap so the scrollable network
+      // list shrinks before the pinned bottom Settings button can ever clip.
+      readonly property real listOverheadHeight: (heroItem.implicitHeight + spacing)
+        + (portalAction.visible ? portalAction.implicitHeight + spacing : 0)
+        + (detailsSection.visible ? detailsSection.implicitHeight + spacing : 0)
+        + (bandSeparator.visible ? bandSeparator.implicitHeight + spacing : 0)
+        + (bandSection.visible ? bandSection.implicitHeight + spacing : 0)
+        + (dnsSeparator.implicitHeight + spacing)
+        + (dnsSection.implicitHeight + spacing)
+        + (wifiSeparator.visible ? wifiSeparator.implicitHeight + spacing : 0)
+        + (scanningHeader.visible ? scanningHeader.implicitHeight + spacing : 0)
+        + (footerSeparator.implicitHeight + spacing)
+        + (settingsFooter.implicitHeight + spacing)
+      readonly property real maxNetworkListHeight: panel.availableCardHeight > 0
+        ? Math.max(Style.space(96), Math.min(Style.space(252), panel.availableCardHeight - panel.verticalContentInset - listOverheadHeight))
+        : Style.space(252)
+
       // ---------- Hero: network icon · SSID + state · actions ----------
       Item {
+        id: heroItem
         width: parent.width
         implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight, heroActions.implicitHeight)
 
@@ -1638,6 +1768,7 @@ Panel {
 
       // Connection details: transfer metrics first, then IP/Gateway.
       Column {
+        id: detailsSection
         // Held while connected but before the details poll has answered
         // (just opened, or a switch that has just landed) as well as through
         // a switch, so the grid never drops out for a beat and comes back.
@@ -1694,11 +1825,13 @@ Panel {
       // Wi-Fi band selection. Only on Wi-Fi, and only when the network answers
       // on more than one band -- a single-band AP has nothing to toggle.
       PanelSeparator {
+        id: bandSeparator
         visible: root.canSelectBand
         foreground: root.bar.foreground
       }
 
       Column {
+        id: bandSection
         visible: root.canSelectBand
         width: parent.width
         spacing: Style.space(10)
@@ -1824,10 +1957,12 @@ Panel {
 
       // DNS provider selection.
       PanelSeparator {
+        id: dnsSeparator
         foreground: root.bar.foreground
       }
 
       Column {
+        id: dnsSection
         width: parent.width
         spacing: Style.space(10)
 
@@ -1864,11 +1999,13 @@ Panel {
 
       // Wi-Fi networks (only if a Wi-Fi station is available).
       PanelSeparator {
-        visible: root.wifiStationAvailable
+        id: wifiSeparator
+        visible: root.wifiStationAvailable && (root.scanning || root.wifiNetworks.length > 0)
         foreground: root.bar.foreground
       }
 
       PanelSectionHeader {
+        id: scanningHeader
         visible: root.wifiStationAvailable && root.scanning
         text: Commons.I18n.t("network.scanningWifi")
         foreground: root.bar.foreground
@@ -1882,15 +2019,20 @@ Panel {
       // visible window.
       ListView {
         id: networkList
-        visible: root.wifiStationAvailable
+        visible: root.wifiStationAvailable && root.wifiNetworks.length > 0
         width: parent.width
-        height: Math.min(contentHeight, Style.space(252))
+        height: visible ? Math.min(contentHeight, column.maxNetworkListHeight) : 0
         spacing: Style.space(4)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
 
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        WheelScroll {
+          flickable: networkList
+          stepHeight: Style.space(40)
+        }
 
         model: root.wifiStationAvailable ? root.wifiNetworks : []
         currentIndex: root.selectedIndex
@@ -1935,6 +2077,76 @@ Panel {
               net: modelData
               index: parent.parent.index
             }
+          }
+        }
+      }
+
+      // ---------- Pinned macOS-style footer button ----------
+      PanelSeparator {
+        id: footerSeparator
+        foreground: root.bar.foreground
+      }
+
+      CursorSurface {
+        id: settingsFooter
+        width: parent.width
+        implicitHeight: footerContent.implicitHeight + Style.spacing.rowPaddingX
+        hasCursor: root.settingsHasCursor
+        foreground: root.bar.foreground
+        fill: root.hoverFill
+        currentFill: root.selectedFill
+
+        MouseArea {
+          id: footerMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onPositionChanged: function(mouse) {
+            root.setSettingsCursor(mapToGlobal(mouse.x, mouse.y))
+          }
+          onClicked: root.openSettingsWindow()
+        }
+
+        PanelToolTip {
+          visible: footerMouse.containsMouse
+          text: pluginStrings.t("settingsTooltip")
+          fontFamily: root.bar.fontFamily
+        }
+
+        Item {
+          id: footerContent
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(10)
+          implicitHeight: Math.max(footerLabel.implicitHeight, footerIcon.implicitHeight)
+
+          Text {
+            id: footerLabel
+            textFormat: Text.PlainText
+            text: pluginStrings.t("settingsButton")
+            color: root.bar.foreground
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.body
+            elide: Text.ElideRight
+            anchors.left: parent.left
+            anchors.right: footerIcon.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          Text {
+            id: footerIcon
+            textFormat: Text.PlainText
+            text: "󰏌"
+            color: root.settingsHasCursor || footerMouse.containsMouse
+              ? root.bar.foreground
+              : Qt.darker(root.bar.foreground, 1.5)
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.body
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
           }
         }
       }
@@ -2044,7 +2256,7 @@ Panel {
     }
 
     Connections {
-      target: row.net ? root.networkForSsid(row.net.ssid) : null
+      target: root.opened && row.net ? root.networkForSsid(row.net.ssid) : null
       function onConnectionFailed(reason) {
         // Background auto-connect retries fire this too; only reprompt for
         // the connect started from this panel. Checked before
@@ -2233,7 +2445,7 @@ Panel {
     Timer {
       id: failureTimer
       interval: 2000
-      running: row.isFailed && row.isPasswordOpen
+      running: root.opened && row.isFailed && row.isPasswordOpen
       onTriggered: {
         root.failureSsid = ""
         root.failureReason = ""

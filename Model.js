@@ -448,6 +448,80 @@ function shouldRepromptPassphrase(reason, needsCredentials, reasons) {
   return reason === r.NoSecrets || reason === r.WifiAuthTimeout
 }
 
+function wifiRowKey(row, index) {
+  if (!row) return ""
+  var ssid = String(row.ssid || "")
+  return ssid !== "" ? "ssid:" + ssid : "hidden:" + index
+}
+
+function wifiMatchesQuery(row, query) {
+  var q = String(query || "").trim().toLowerCase()
+  if (q === "") return true
+  if (!row) return false
+  var ssid = String(row.ssid || "")
+  if (ssid === "") return "hidden".indexOf(q) !== -1
+  return ssid.toLowerCase().indexOf(q) !== -1
+}
+
+function filterWifiRows(rows, query, passwordSsid) {
+  var list = Array.isArray(rows) ? rows : []
+  var q = String(query || "").trim()
+  if (q === "") return list.slice()
+
+  var keepPrompt = String(passwordSsid || "")
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var row = list[i]
+    if (!row) continue
+    if ((keepPrompt !== "" && row.ssid === keepPrompt) || wifiMatchesQuery(row, q))
+      out.push(row)
+  }
+  return out
+}
+
+function windowWifiRows(rows, query, passwordSsid) {
+  var filtered = filterWifiRows(rows, query, passwordSsid)
+  var knownTotal = 0
+  var otherTotal = 0
+  for (var i = 0; i < filtered.length; i++) {
+    if (filtered[i].known) knownTotal++
+    else otherTotal++
+  }
+
+  var out = []
+  var seen = Object.create(null)
+  var hiddenIdx = 0
+  for (var j = 0; j < filtered.length; j++) {
+    var net = filtered[j]
+    var key = net.ssid !== "" ? "ssid:" + net.ssid : "hidden:" + (hiddenIdx++)
+    if (seen[key]) continue
+    seen[key] = true
+    out.push({
+      net: net,
+      key: key,
+      section: net.known ? "known" : "other",
+      sectionTotal: net.known ? knownTotal : otherTotal
+    })
+  }
+  return out
+}
+
+function securityLabel(security, types, tr) {
+  var t = typeof tr === "function" ? tr : function(key, english) { return english }
+  var s = types || {}
+  if (security === s.Open) return t("securityOpen", "Open")
+  if (security === s.Owe) return t("securityOwe", "OWE")
+  if (security === s.Sae) return t("securityWpa3", "WPA3")
+  if (security === s.Wpa3SuiteB192) return t("securityWpa3Enterprise", "WPA3 Enterprise")
+  if (security === s.Wpa2Psk) return t("securityWpa2", "WPA2")
+  if (security === s.Wpa2Eap) return t("securityWpa2Enterprise", "WPA2 Enterprise")
+  if (security === s.WpaPsk) return t("securityWpa", "WPA")
+  if (security === s.WpaEap) return t("securityEnterprise", "Enterprise")
+  if (security === s.StaticWep || security === s.DynamicWep) return t("securityWep", "WEP")
+  if (security === s.Leap) return t("securityLeap", "LEAP")
+  return ""
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     parseNetworkStatus: parseNetworkStatus,
@@ -481,6 +555,11 @@ if (typeof module !== "undefined") {
     requiresCredentials: requiresCredentials,
     canForgetNetwork: canForgetNetwork,
     networkFailureReason: networkFailureReason,
-    shouldRepromptPassphrase: shouldRepromptPassphrase
+    shouldRepromptPassphrase: shouldRepromptPassphrase,
+    wifiRowKey: wifiRowKey,
+    wifiMatchesQuery: wifiMatchesQuery,
+    filterWifiRows: filterWifiRows,
+    windowWifiRows: windowWifiRows,
+    securityLabel: securityLabel
   }
 }
