@@ -1,10 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "omarchy.network",
+  "id": "thejestersmask.network",
   "name": "Network",
   "version": "1.0.0",
-  "author": "Omarchy",
-  "description": "Wi-Fi list and connection state",
+  "author": "thejestersmask",
+  "license": "MIT",
+  "description": "Wi-Fi list, connection state, and standalone Wi-Fi Settings window",
   "kinds": [
     "bar-widget"
   ],
@@ -13,8 +14,11 @@
   },
   "barWidget": {
     "displayName": "Network",
-    "description": "Wi-Fi list and connection state",
+    "description": "Wi-Fi list, connection state, and standalone Wi-Fi Settings window",
     "category": "Network",
     "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.network"
   }
 }

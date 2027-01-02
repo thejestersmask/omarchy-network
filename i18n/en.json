@@ -1,0 +1,37 @@
+{
+  "settingsButton": "Wi-Fi Settings…",
+  "settingsTooltip": "Open full Wi-Fi window",
+  "windowTitle": "Wi-Fi Settings",
+  "searchPlaceholder": "Filter networks by name…",
+  "clearSearch": "Clear filter",
+  "closeWindow": "Close",
+  "rescan": "Rescan networks",
+  "disconnect": "Disconnect",
+  "noMatches": "No networks match \"%1\"",
+  "wifiOff": "Wi-Fi is turned off",
+  "noWifiAdapter": "No Wi-Fi adapter",
+  "noNetworks": "No networks found",
+  "connectedCount": {
+    "one": "%1 connected",
+    "other": "%1 connected"
+  },
+  "knownCount": {
+    "one": "%1 known",
+    "other": "%1 known"
+  },
+  "otherCount": {
+    "one": "%1 other",
+    "other": "%1 other"
+  },
+  "shortcutsHint": "r rescan · / filter · Esc close",
+  "securityOpen": "Open",
+  "securityOwe": "OWE",
+  "securityWpa": "WPA",
+  "securityWpa2": "WPA2",
+  "securityWpa3": "WPA3",
+  "securityWep": "WEP",
+  "securityLeap": "LEAP",
+  "securityEnterprise": "Enterprise",
+  "securityWpa2Enterprise": "WPA2 Enterprise",
+  "securityWpa3Enterprise": "WPA3 Enterprise"
+}
